@@ -47,6 +47,7 @@ export default defineConfig({
 						{ label: "Upgrading NAuth", slug: "guides/upgrading" },
 						{ label: "Observe Existing Accounts", slug: "guides/observe-existing-accounts" },
 						{ label: "Account Imports and Exports", slug: "guides/account-import-export" },
+						{ label: "External Account Secrets", slug: "guides/external-account-secrets" },
 						{ label: "Account Signing Keys", slug: "guides/account-signing-keys" },
 						{ label: "Observability", slug: "guides/observability" },
 						{ label: "FIPS 140-3", slug: "guides/fips" },

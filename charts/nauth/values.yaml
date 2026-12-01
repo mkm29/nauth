@@ -18,6 +18,13 @@ nats:
   # -- How often Accounts are periodically reconciled and how long successful NATS Account state validation remains fresh.
   accountReconciliationInterval: 5m
 
+  # When enabled, NAuth only reads account root and signing Secrets (including AccountSigningKey Secrets) and
+  # never creates, updates, relabels or deletes them. Accounts whose Secrets are missing or invalid stay
+  # not ready and are retried; NAuth never mints replacement keys. Use this when another controller,
+  # such as External Secrets, manages or restores those Secrets.
+  # -- Treat account root and signing Secrets as externally managed (read-only). Disabled by default.
+  accountSecretsReadOnly: false
+
   # To move from one operator-level NatsCluster binding to explicit per-Account
   # bindings, first set this reference in strict mode, then add matching
   # `spec.natsClusterRef` values to existing Accounts, and finally remove the

@@ -72,4 +72,8 @@ const ( // "requeue after" durations
 
 	// Poll interval while NATS state is pending validation.
 	requeuePendingAccountValidation = 10 * time.Second
+
+	// Retry interval while an AccountSigningKey Secret cannot be resolved. Secrets that are not owned
+	// by the AccountSigningKey (observe mode, externally managed Secrets) trigger no watch events.
+	requeueSigningKeyUnresolved = 30 * time.Second
 )

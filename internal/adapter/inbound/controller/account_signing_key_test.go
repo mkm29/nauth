@@ -162,10 +162,11 @@ func (t *AccountSigningKeyControllerTestSuite) Test_Reconcile_ShouldReadExisting
 		Return(&nauth.AccountSigningKeyResult{PublicKey: key.PublicKey, SecretName: secretName}, nil).Once()
 
 	// When
-	_, err := t.unitUnderTest.Reconcile(t.ctx, reconcile.Request{NamespacedName: t.ref})
+	result, err := t.unitUnderTest.Reconcile(t.ctx, reconcile.Request{NamespacedName: t.ref})
 
 	// Then
 	t.Require().NoError(err)
+	t.Require().Zero(result.RequeueAfter)
 
 	state := t.getSigningKey()
 	t.assertCondition(state.Status.Conditions, conditionTypeReady, metav1.ConditionTrue, conditionReasonReconciled)
@@ -182,10 +183,12 @@ func (t *AccountSigningKeyControllerTestSuite) Test_Reconcile_ShouldFail_WhenObs
 		Return(nil, fmt.Errorf("%w: does-not-exist", core.ErrSecretNotFound)).Once()
 
 	// When
-	_, err := t.unitUnderTest.Reconcile(t.ctx, reconcile.Request{NamespacedName: t.ref})
+	result, err := t.unitUnderTest.Reconcile(t.ctx, reconcile.Request{NamespacedName: t.ref})
 
 	// Then
 	t.Require().NoError(err)
+	t.Require().Equal(requeueSigningKeyUnresolved, result.RequeueAfter,
+		"an unowned Secret that appears later triggers no watch event, so the controller must retry")
 
 	state := t.getSigningKey()
 	t.assertCondition(state.Status.Conditions, conditionTypeReady, metav1.ConditionFalse, conditionReasonNotFound)

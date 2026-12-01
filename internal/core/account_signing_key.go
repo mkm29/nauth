@@ -22,13 +22,24 @@ var (
 
 type AccountSigningKeyManager struct {
 	secretClient outbound.SecretClient
+	// accountSecretsReadOnly makes managed AccountSigningKeys read their Secret like observe mode:
+	// NAuth never creates, takes ownership of, or rotates the signing key Secret.
+	accountSecretsReadOnly bool
 }
 
-func NewAccountSigningKeyManager(secretClient outbound.SecretClient) *AccountSigningKeyManager {
-	return &AccountSigningKeyManager{secretClient: secretClient}
+func NewAccountSigningKeyManager(secretClient outbound.SecretClient, accountSecretsReadOnly bool) *AccountSigningKeyManager {
+	return &AccountSigningKeyManager{secretClient: secretClient, accountSecretsReadOnly: accountSecretsReadOnly}
 }
 
 func (m *AccountSigningKeyManager) CreateOrUpdate(ctx context.Context, req nauth.AccountSigningKeyRequest) (*nauth.AccountSigningKeyResult, error) {
+	if m.accountSecretsReadOnly {
+		result, err := m.Import(ctx, req.SecretRef)
+		if err != nil {
+			return nil, fmt.Errorf("%w; %w, so the Secret must be provided externally", err, ErrAccountSecretsReadOnly)
+		}
+		return result, nil
+	}
+
 	data, found, err := m.secretClient.Get(ctx, req.SecretRef)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get secret %q: %w", req.SecretRef, err)

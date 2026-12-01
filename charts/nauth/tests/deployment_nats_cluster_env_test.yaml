@@ -158,6 +158,25 @@ tests:
             name: NATS_CLUSTER_REF_OPTIONAL
             value: "false"
 
+  - it: sets ACCOUNT_SECRETS_READ_ONLY to false by default
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: ACCOUNT_SECRETS_READ_ONLY
+            value: "false"
+
+  - it: includes ACCOUNT_SECRETS_READ_ONLY when enabled
+    set:
+      nats:
+        accountSecretsReadOnly: true
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: ACCOUNT_SECRETS_READ_ONLY
+            value: "true"
+
   - it: includes ALLOW_ACCOUNT_NATS_CLUSTER_REBIND when enabled
     set:
       nats:

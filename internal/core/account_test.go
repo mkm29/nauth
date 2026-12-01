@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"testing"
@@ -69,6 +70,7 @@ func (t *AccountManagerTestSuite) SetupTest() {
 		t.accountIDReaderMock,
 		t.secretManagerMock,
 		testAccountReconciliationInterval,
+		false,
 	)
 	t.NoError(err)
 }
@@ -835,6 +837,7 @@ func (t *AccountManagerTestSuite) Test_NewAccountManager_ShouldRejectNonPositive
 		t.accountIDReaderMock,
 		t.secretManagerMock,
 		0,
+		false,
 	)
 
 	// Then
@@ -1518,6 +1521,127 @@ func (t *AccountManagerTestSuite) Test_Delete_ShouldSucceed_WhenAccountSecretsAr
 	// Then
 	t.Require().NoError(err)
 	t.Require().NotEmpty(caughtDeleteJWT, "expected deletion JWT to be published to NATS")
+}
+
+func (t *AccountManagerTestSuite) readOnlyAccountManager() *AccountManager {
+	manager, err := newAccountManager(
+		t.natsSysClientMock,
+		t.natsAccClientMock,
+		t.accountIDReaderMock,
+		t.secretManagerMock,
+		testAccountReconciliationInterval,
+		true,
+	)
+	t.Require().NoError(err)
+	return manager
+}
+
+func (t *AccountManagerTestSuite) Test_CreateOrUpdate_ShouldNotGenerateKeys_WhenAccountSecretsReadOnlyAndMissing() {
+	// Given
+	accountRef := domain.NewNamespacedName("account-namespace", "account-name")
+	t.secretManagerMock.mockGetSecretsMissing(t.ctx, accountRef, "")
+
+	// When
+	result, err := t.readOnlyAccountManager().CreateOrUpdate(t.ctx, nauth.AccountRequest{
+		AccountRef:    accountRef,
+		ClusterTarget: t.clusterTarget,
+	})
+
+	// Then
+	t.Nil(result)
+	t.ErrorIs(err, ErrAccountSecretsReadOnly)
+	t.ErrorContains(err, "account.nauth.io/name=account-name")
+	t.ErrorContains(err, "nauth.io/secret-type=account-root|account-sign")
+	t.secretManagerMock.AssertNotCalled(t.T(), "ApplyRootSecret", mock.Anything, mock.Anything, mock.Anything)
+	t.secretManagerMock.AssertNotCalled(t.T(), "ApplySignSecret", mock.Anything, mock.Anything, mock.Anything, mock.Anything)
+	t.natsSysClientMock.AssertNotCalled(t.T(), "Connect", mock.Anything, mock.Anything, mock.Anything)
+}
+
+func (t *AccountManagerTestSuite) Test_CreateOrUpdate_ShouldKeepLookupError_WhenAccountSecretsReadOnlyAndIncomplete() {
+	// Given
+	accountRef := domain.NewNamespacedName("account-namespace", "account-name")
+	lookupErr := errors.New("multiple secrets of type 'account-root' found")
+	t.secretManagerMock.On("GetSecrets", t.ctx, accountRef, "").Return(nil, false, lookupErr)
+
+	// When
+	_, err := t.readOnlyAccountManager().CreateOrUpdate(t.ctx, nauth.AccountRequest{
+		AccountRef:    accountRef,
+		ClusterTarget: t.clusterTarget,
+	})
+
+	// Then
+	t.ErrorIs(err, ErrAccountSecretsReadOnly)
+	t.ErrorIs(err, lookupErr)
+	t.secretManagerMock.AssertNotCalled(t.T(), "ApplyRootSecret", mock.Anything, mock.Anything, mock.Anything)
+}
+
+func (t *AccountManagerTestSuite) Test_CreateOrUpdate_ShouldFail_WhenAccountSecretsReadOnlyAndBoundAccountSecretsMissing() {
+	// Given
+	accountRef := domain.NewNamespacedName("account-namespace", "account-name")
+	account := testutil.CreateNatsTestAccount()
+	t.secretManagerMock.mockGetSecretsMissing(t.ctx, accountRef, account.AccountID())
+
+	// When
+	_, err := t.readOnlyAccountManager().CreateOrUpdate(t.ctx, nauth.AccountRequest{
+		AccountRef:    accountRef,
+		AccountID:     nauth.AccountID(account.AccountID()),
+		ClusterTarget: t.clusterTarget,
+	})
+
+	// Then
+	t.ErrorIs(err, ErrAccountSecretsReadOnly)
+	t.natsSysClientMock.AssertNotCalled(t.T(), "Connect", mock.Anything, mock.Anything, mock.Anything)
+}
+
+func (t *AccountManagerTestSuite) Test_CreateOrUpdate_ShouldUseSuppliedKeys_WhenAccountSecretsReadOnly() {
+	// Given
+	accountRef := domain.NewNamespacedName("account-namespace", "account-name")
+	account := testutil.CreateNatsTestAccount()
+	t.secretManagerMock.mockGetSecrets(t.ctx, accountRef, "", &Secrets{Root: account.Root.Key, Sign: account.Sign.Key})
+	var capturedJWT string
+	t.natsSysClientMock.mockConnect(t.natsURL, t.sauCreds, t.natsSysConnMock)
+	t.natsSysConnMock.mockUploadAccountJWTCatch(func(jwt string) { capturedJWT = jwt })
+	t.natsSysConnMock.mockCompleteAccountState()
+	t.natsSysConnMock.mockDisconnect()
+
+	// When
+	result, err := t.readOnlyAccountManager().CreateOrUpdate(t.ctx, nauth.AccountRequest{
+		AccountRef:    accountRef,
+		ClusterTarget: t.clusterTarget,
+	})
+
+	// Then
+	t.Require().NoError(err)
+	t.Equal(account.AccountID(), result.AccountID, "identity must come from the supplied root key")
+	claims, err := jwt.DecodeAccountClaims(capturedJWT)
+	t.Require().NoError(err)
+	t.Contains(claims.SigningKeys.Keys(), account.Sign.PublicKey)
+	t.secretManagerMock.AssertNotCalled(t.T(), "ApplyRootSecret", mock.Anything, mock.Anything, mock.Anything)
+	t.secretManagerMock.AssertNotCalled(t.T(), "ApplySignSecret", mock.Anything, mock.Anything, mock.Anything, mock.Anything)
+}
+
+func (t *AccountManagerTestSuite) Test_Delete_ShouldKeepSecrets_WhenAccountSecretsReadOnly() {
+	// Given
+	var caughtDeleteJWT string
+	accountRef := domain.NewNamespacedName("account-namespace", "account-name")
+	account := testutil.CreateNatsTestAccount()
+
+	t.secretManagerMock.mockGetSecretsMissing(t.ctx, accountRef, account.AccountID())
+	t.natsSysClientMock.mockConnect(t.natsURL, t.sauCreds, t.natsSysConnMock).Once()
+	t.natsSysConnMock.mockDeleteAccountJWTCatch(func(jwt string) { caughtDeleteJWT = jwt }).Once()
+	t.natsSysConnMock.mockDisconnect().Once()
+
+	// When
+	err := t.readOnlyAccountManager().Delete(t.ctx, nauth.AccountReference{
+		AccountRef:    accountRef,
+		AccountID:     nauth.AccountID(account.AccountID()),
+		ClusterTarget: t.clusterTarget,
+	})
+
+	// Then
+	t.Require().NoError(err)
+	t.NotEmpty(caughtDeleteJWT, "expected deletion JWT to be published to NATS")
+	t.secretManagerMock.AssertNotCalled(t.T(), "DeleteAll", mock.Anything, mock.Anything, mock.Anything)
 }
 
 func (t *AccountManagerTestSuite) Test_Delete_ShouldSkipJetStreamCheck_WhenAccountJWTIsMissing() {

@@ -32,7 +32,7 @@ func (t *AccountSigningKeyManagerTestSuite) SetupTest() {
 	t.ctx = context.Background()
 	t.secretClientMock = NewSecretClientMock()
 	t.owner = &metav1.ObjectMeta{Name: "test-ask", UID: "test-uid"}
-	t.unitUnderTest = NewAccountSigningKeyManager(t.secretClientMock)
+	t.unitUnderTest = NewAccountSigningKeyManager(t.secretClientMock, false)
 }
 
 func (t *AccountSigningKeyManagerTestSuite) TearDownTest() {
@@ -41,6 +41,47 @@ func (t *AccountSigningKeyManagerTestSuite) TearDownTest() {
 
 func (t *AccountSigningKeyManagerTestSuite) secretRef() domain.NamespacedName {
 	return domain.NewNamespacedName("test-ns", "test-ask-ac-sign")
+}
+
+// --- CreateOrUpdate (read-only account secrets) ---
+
+func (t *AccountSigningKeyManagerTestSuite) Test_CreateOrUpdate_ShouldReadUnownedSecret_WhenAccountSecretsReadOnly() {
+	// Given
+	key := testutil.CreateNatsTestAccountKey()
+	t.secretClientMock.mockGet(t.ctx, t.secretRef(), map[string]string{
+		k8s.DefaultSecretKeyName: string(key.Seed),
+	})
+	readOnly := NewAccountSigningKeyManager(t.secretClientMock, true)
+
+	// When
+	result, err := readOnly.CreateOrUpdate(t.ctx, nauth.AccountSigningKeyRequest{
+		SecretRef: t.secretRef(),
+		Owner:     t.owner,
+	})
+
+	// Then
+	t.Require().NoError(err)
+	t.Equal(key.PublicKey, result.PublicKey)
+	t.secretClientMock.AssertNotCalled(t.T(), "IsOwnedBy", mock.Anything, mock.Anything, mock.Anything)
+	t.secretClientMock.AssertNotCalled(t.T(), "Apply", mock.Anything, mock.Anything, mock.Anything, mock.Anything)
+}
+
+func (t *AccountSigningKeyManagerTestSuite) Test_CreateOrUpdate_ShouldNotGenerateKey_WhenAccountSecretsReadOnlyAndSecretMissing() {
+	// Given
+	t.secretClientMock.mockGetNotFound(t.secretRef())
+	readOnly := NewAccountSigningKeyManager(t.secretClientMock, true)
+
+	// When
+	result, err := readOnly.CreateOrUpdate(t.ctx, nauth.AccountSigningKeyRequest{
+		SecretRef: t.secretRef(),
+		Owner:     t.owner,
+	})
+
+	// Then
+	t.Nil(result)
+	t.ErrorIs(err, ErrSecretNotFound)
+	t.ErrorIs(err, ErrAccountSecretsReadOnly)
+	t.secretClientMock.AssertNotCalled(t.T(), "Apply", mock.Anything, mock.Anything, mock.Anything, mock.Anything)
 }
 
 // --- CreateOrUpdate ---

@@ -22,6 +22,10 @@ const (
 	SecretLabelAccountName = "account.nauth.io/name"
 )
 
+// ErrAccountSecretsReadOnly reports an attempted write to account root or signing Secrets while
+// NAuth is configured to treat them as externally managed.
+var ErrAccountSecretsReadOnly = errors.New("account secrets are read-only")
+
 type Secrets struct {
 	Root nkeys.KeyPair
 	Sign nkeys.KeyPair
@@ -36,15 +40,19 @@ type secretManager interface {
 
 type secretManagerImpl struct {
 	secretClient outbound.SecretClient
+	// readOnly makes every write to account Secrets fail with ErrAccountSecretsReadOnly,
+	// including label changes, so externally managed Secrets are never modified.
+	readOnly bool
 }
 
-func newSecretManagerImpl(secretClient outbound.SecretClient) (*secretManagerImpl, error) {
+func newSecretManagerImpl(secretClient outbound.SecretClient, readOnly bool) (*secretManagerImpl, error) {
 	if secretClient == nil {
 		return nil, fmt.Errorf("secret client is required")
 	}
 
 	return &secretManagerImpl{
 		secretClient: secretClient,
+		readOnly:     readOnly,
 	}, nil
 }
 
@@ -61,6 +69,9 @@ func (m *secretManagerImpl) ApplySignSecret(ctx context.Context, accountRef doma
 }
 
 func (m *secretManagerImpl) applyAccountSecret(ctx context.Context, accountRef domain.NamespacedName, accountID, nameTemplate, secretType string, keyPair nkeys.KeyPair) error {
+	if m.readOnly {
+		return fmt.Errorf("%w: refusing to write %s secret for account %s", ErrAccountSecretsReadOnly, secretType, accountRef)
+	}
 	if err := accountRef.Validate(); err != nil {
 		return fmt.Errorf("invalid account reference %s: %w", accountRef, err)
 	}
@@ -94,6 +105,9 @@ func (m *secretManagerImpl) applyAccountSecret(ctx context.Context, accountRef d
 }
 
 func (m *secretManagerImpl) DeleteAll(ctx context.Context, accountRef domain.NamespacedName, accountID string) error {
+	if m.readOnly {
+		return fmt.Errorf("%w: refusing to delete secrets for account %s", ErrAccountSecretsReadOnly, accountRef)
+	}
 	if err := accountRef.Validate(); err != nil {
 		return fmt.Errorf("invalid account reference %s: %w", accountRef, err)
 	}
@@ -265,13 +279,15 @@ func (m *secretManagerImpl) getDeprecatedAccountSecretsByName(ctx context.Contex
 				return
 			}
 
-			labels := map[string]string{
-				SecretLabelAccountID: accountID, // TODO: We are not adding AccountName label, hence those secrets will currently not be deleted on DeleteAll
-				k8s.LabelSecretType:  secretType,
-				k8s.LabelManaged:     k8s.LabelManagedValue,
-			}
-			if err := m.secretClient.Label(ctx, secretRef, labels); err != nil {
-				logger.Info("unable to label secret", "secretRef", secretRef, "namespace", namespace, "secretType", secretType, "error", err)
+			if !m.readOnly {
+				labels := map[string]string{
+					SecretLabelAccountID: accountID, // TODO: We are not adding AccountName label, hence those secrets will currently not be deleted on DeleteAll
+					k8s.LabelSecretType:  secretType,
+					k8s.LabelManaged:     k8s.LabelManagedValue,
+				}
+				if err := m.secretClient.Label(ctx, secretRef, labels); err != nil {
+					logger.Info("unable to label secret", "secretRef", secretRef, "namespace", namespace, "secretType", secretType, "error", err)
+				}
 			}
 			accountSecret[k8s.LabelSecretType] = secretType
 			result.secret = accountSecret

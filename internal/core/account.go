@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"time"
 
+	k8s "github.com/WirelessCar/nauth/internal/adapter/outbound/k8s" // TODO: [#185] Core must not depend on adapter code
 	"github.com/WirelessCar/nauth/internal/domain"
 	"github.com/WirelessCar/nauth/internal/domain/nauth"
 	"github.com/WirelessCar/nauth/internal/ports/inbound"
@@ -21,6 +22,9 @@ type AccountManager struct {
 	accountIDReader               outbound.AccountIDReader
 	secretManager                 secretManager
 	accountReconciliationInterval time.Duration
+	// accountSecretsReadOnly means account root and signing Secrets are managed outside NAuth:
+	// they are only read, and NAuth never generates replacement keys when they are missing.
+	accountSecretsReadOnly bool
 }
 
 type accountJWTReconciliationResult struct {
@@ -36,12 +40,13 @@ func NewAccountManager(
 	accountIDReader outbound.AccountIDReader,
 	secretClient outbound.SecretClient,
 	accountReconciliationInterval time.Duration,
+	accountSecretsReadOnly bool,
 ) (*AccountManager, error) {
-	sm, err := newSecretManagerImpl(secretClient)
+	sm, err := newSecretManagerImpl(secretClient, accountSecretsReadOnly)
 	if err != nil {
 		return nil, err
 	}
-	return newAccountManager(natsSysClient, natsAccClient, accountIDReader, sm, accountReconciliationInterval)
+	return newAccountManager(natsSysClient, natsAccClient, accountIDReader, sm, accountReconciliationInterval, accountSecretsReadOnly)
 }
 
 func newAccountManager(
@@ -50,6 +55,7 @@ func newAccountManager(
 	accountIDReader outbound.AccountIDReader,
 	secretManager secretManager,
 	accountReconciliationInterval time.Duration,
+	accountSecretsReadOnly bool,
 ) (*AccountManager, error) {
 	m := &AccountManager{
 		natsSysClient:                 natsSysClient,
@@ -57,6 +63,7 @@ func newAccountManager(
 		accountIDReader:               accountIDReader,
 		secretManager:                 secretManager,
 		accountReconciliationInterval: accountReconciliationInterval,
+		accountSecretsReadOnly:        accountSecretsReadOnly,
 	}
 	if err := m.validate(); err != nil {
 		return nil, err
@@ -96,6 +103,9 @@ func (a *AccountManager) CreateOrUpdate(ctx context.Context, request nauth.Accou
 	if fixedAccountID != "" {
 		// Update
 		if !found {
+			if a.accountSecretsReadOnly {
+				return nil, missingReadOnlyAccountSecretsError(request.AccountRef, err)
+			}
 			return nil, fmt.Errorf("account secrets not found for account %s", fixedAccountID)
 		}
 		if err != nil {
@@ -107,6 +117,9 @@ func (a *AccountManager) CreateOrUpdate(ctx context.Context, request nauth.Accou
 	} else if found && err != nil {
 		// Create
 		return nil, fmt.Errorf("existing account secrets are invalid; account creation requires manual intervention: %w", err)
+	} else if !found && a.accountSecretsReadOnly {
+		// Never mint a replacement identity: wait for the externally managed Secrets to appear.
+		return nil, missingReadOnlyAccountSecretsError(request.AccountRef, err)
 	}
 
 	var accountKeyPair nkeys.KeyPair
@@ -606,12 +619,36 @@ func (a *AccountManager) Delete(ctx context.Context, reference nauth.AccountRefe
 		"accountID", accountID,
 		"natsClusterUID", cluster.UID)
 
+	if a.accountSecretsReadOnly {
+		logf.FromContext(ctx).Info("Keeping externally managed Account secrets because account secrets are read-only",
+			"name", reference.AccountRef.Name,
+			"namespace", reference.AccountRef.Namespace,
+			"accountID", accountID)
+		return nil
+	}
+
 	err = a.secretManager.DeleteAll(ctx, reference.AccountRef, accountID)
 	if err != nil {
 		return fmt.Errorf("failed to delete account secrets: %w", err)
 	}
 
 	return nil
+}
+
+// missingReadOnlyAccountSecretsError explains which Secrets must be provided for an unbound Account
+// when NAuth may not create them. lookupErr is kept when the lookup itself failed (for example an
+// incomplete or ambiguous set of Secrets).
+func missingReadOnlyAccountSecretsError(accountRef domain.NamespacedName, lookupErr error) error {
+	err := fmt.Errorf("%w: account root and signing secrets for account %s were not found; "+
+		"provide both Secrets in namespace %q with a %q key and the labels %s=%s, %s=%s and %s=%s|%s",
+		ErrAccountSecretsReadOnly, accountRef, accountRef.Namespace, k8s.DefaultSecretKeyName,
+		SecretLabelAccountName, accountRef.Name,
+		k8s.LabelManaged, k8s.LabelManagedValue,
+		k8s.LabelSecretType, k8s.SecretTypeAccountRoot, k8s.SecretTypeAccountSign)
+	if lookupErr != nil {
+		return errors.Join(err, lookupErr)
+	}
+	return err
 }
 
 func (a *AccountManager) listAccountStreams(cluster nauth.ClusterTarget, accountSecrets *Secrets, accountID string) ([]string, error) {

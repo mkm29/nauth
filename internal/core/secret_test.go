@@ -26,7 +26,7 @@ func (t *SecretManagerTestSuite) SetupTest() {
 	t.secretClientMock = NewSecretClientMock()
 
 	var err error
-	t.unitUnderTest, err = newSecretManagerImpl(t.secretClientMock)
+	t.unitUnderTest, err = newSecretManagerImpl(t.secretClientMock, false)
 	t.NoError(err)
 }
 
@@ -376,6 +376,79 @@ func (t *SecretManagerTestSuite) Test_ApplySignSecret_ShouldSucceed() {
 	t.Equal("account-name", caughtMeta.Labels[SecretLabelAccountName])
 	t.Equal(k8s.SecretTypeAccountSign, caughtMeta.Labels[k8s.LabelSecretType])
 	t.Equal(k8s.LabelManagedValue, caughtMeta.Labels[k8s.LabelManaged])
+}
+
+func (t *SecretManagerTestSuite) Test_ApplyRootSecret_ShouldRefuse_WhenReadOnly() {
+	// Given
+	account := testutil.CreateNatsTestAccount()
+	readOnly, err := newSecretManagerImpl(t.secretClientMock, true)
+	t.Require().NoError(err)
+
+	// When
+	err = readOnly.ApplyRootSecret(t.ctx, domain.NewNamespacedName("account-namespace", "account-name"), account.Root.Key)
+
+	// Then
+	t.ErrorIs(err, ErrAccountSecretsReadOnly)
+	t.secretClientMock.AssertNotCalled(t.T(), "Apply", mock.Anything, mock.Anything, mock.Anything, mock.Anything)
+}
+
+func (t *SecretManagerTestSuite) Test_ApplySignSecret_ShouldRefuse_WhenReadOnly() {
+	// Given
+	account := testutil.CreateNatsTestAccount()
+	readOnly, err := newSecretManagerImpl(t.secretClientMock, true)
+	t.Require().NoError(err)
+
+	// When
+	err = readOnly.ApplySignSecret(t.ctx, domain.NewNamespacedName("account-namespace", "account-name"), account.Root.PublicKey, account.Sign.Key)
+
+	// Then
+	t.ErrorIs(err, ErrAccountSecretsReadOnly)
+	t.secretClientMock.AssertNotCalled(t.T(), "Apply", mock.Anything, mock.Anything, mock.Anything, mock.Anything)
+}
+
+func (t *SecretManagerTestSuite) Test_DeleteAll_ShouldRefuse_WhenReadOnly() {
+	// Given
+	account := testutil.CreateNatsTestAccount()
+	readOnly, err := newSecretManagerImpl(t.secretClientMock, true)
+	t.Require().NoError(err)
+
+	// When
+	err = readOnly.DeleteAll(t.ctx, domain.NewNamespacedName("account-namespace", "account-name"), account.Root.PublicKey)
+
+	// Then
+	t.ErrorIs(err, ErrAccountSecretsReadOnly)
+	t.secretClientMock.AssertNotCalled(t.T(), "DeleteByLabels", mock.Anything, mock.Anything, mock.Anything)
+}
+
+func (t *SecretManagerTestSuite) Test_GetSecrets_ShouldNotLabelDeprecatedSecrets_WhenReadOnly() {
+	// Given
+	account := testutil.CreateNatsTestAccount()
+	readOnly, err := newSecretManagerImpl(t.secretClientMock, true)
+	t.Require().NoError(err)
+
+	t.secretClientMock.mockGetByLabelsSimplified("account-namespace", map[string]string{
+		SecretLabelAccountID: account.Root.PublicKey,
+		k8s.LabelManaged:     k8s.LabelManagedValue,
+	}, []mockSecret{})
+	t.secretClientMock.mockGetByLabelsSimplified("account-namespace", map[string]string{
+		SecretLabelAccountName: "my-account",
+		k8s.LabelManaged:       k8s.LabelManagedValue,
+	}, []mockSecret{})
+	t.secretClientMock.mockGet(t.ctx, domain.NewNamespacedName("account-namespace", "my-account-ac-root"), map[string]string{
+		k8s.DefaultSecretKeyName: string(account.Root.Seed),
+	})
+	t.secretClientMock.mockGet(t.ctx, domain.NewNamespacedName("account-namespace", "my-account-ac-sign"), map[string]string{
+		k8s.DefaultSecretKeyName: string(account.Sign.Seed),
+	})
+
+	// When
+	result, found, err := readOnly.GetSecrets(t.ctx, domain.NewNamespacedName("account-namespace", "my-account"), account.Root.PublicKey)
+
+	// Then
+	t.NoError(err)
+	t.True(found)
+	t.Equal(&Secrets{Root: account.Root.Key, Sign: account.Sign.Key}, result)
+	t.secretClientMock.AssertNotCalled(t.T(), "Label", mock.Anything, mock.Anything, mock.Anything)
 }
 
 func (t *SecretManagerTestSuite) Test_DeleteAll_ShouldSucceed() {

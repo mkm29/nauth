@@ -132,6 +132,9 @@ func (r *AccountSigningKeyReconciler) Reconcile(ctx context.Context, req ctrl.Re
 		return ctrl.Result{}, fmt.Errorf("update AccountSigningKey status: %w", updateErr)
 	}
 
+	if resolveErr != nil {
+		return ctrl.Result{RequeueAfter: requeueSigningKeyUnresolved}, nil
+	}
 	return ctrl.Result{}, nil
 }
 

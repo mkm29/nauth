@@ -183,6 +183,10 @@
           "description": "How often Accounts are periodically reconciled and how long successful NATS Account state validation remains fresh.",
           "type": "string"
         },
+        "accountSecretsReadOnly": {
+          "description": "Treat account root and signing Secrets as externally managed (read-only). Disabled by default.",
+          "type": "boolean"
+        },
         "allowAccountNatsClusterRebind": {
           "description": "Allow existing Accounts to change their NatsCluster binding. Disabled by default.",
           "type": "boolean"

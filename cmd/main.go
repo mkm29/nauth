@@ -255,6 +255,17 @@ func main() {
 			os.Exit(1)
 		}
 	}
+	accountSecretsReadOnly := false
+	if rawReadOnly, ok := os.LookupEnv("ACCOUNT_SECRETS_READ_ONLY"); ok {
+		accountSecretsReadOnly, err = strconv.ParseBool(strings.TrimSpace(rawReadOnly))
+		if err != nil {
+			setupLog.Error(err, "invalid ACCOUNT_SECRETS_READ_ONLY value", "ACCOUNT_SECRETS_READ_ONLY", rawReadOnly)
+			os.Exit(1)
+		}
+	}
+	if accountSecretsReadOnly {
+		setupLog.Info("account root and signing secrets are read-only; NAuth will not create, update or delete them")
+	}
 	if natsClusterRef != "" {
 		setupLog.Info("manager configured with operator NATS cluster",
 			"natsClusterRef", natsClusterRef,
@@ -321,6 +332,7 @@ func main() {
 		accountClient,
 		secretClient,
 		accountReconciliationInterval,
+		accountSecretsReadOnly,
 	)
 	if err != nil {
 		setupLog.Error(err, "failed to create account manager")
@@ -376,7 +388,7 @@ func main() {
 		os.Exit(1)
 	}
 
-	accountSigningKeyManager := core.NewAccountSigningKeyManager(secretClient)
+	accountSigningKeyManager := core.NewAccountSigningKeyManager(secretClient, accountSecretsReadOnly)
 	accountSigningKeyReconciler := controller.NewAccountSigningKeyReconciler(
 		mgr.GetClient(),
 		mgr.GetScheme(),
