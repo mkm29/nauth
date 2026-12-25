@@ -24,6 +24,10 @@ Images can be added to `src/assets/` and embedded in Markdown with a relative li
 
 Static assets, like favicons, can be placed in the `public/` directory.
 
+The documentation deployment workflow builds the site on `main`. To deploy it,
+enable GitHub Pages in the repository settings and select GitHub Actions as the
+build source. If Pages is not enabled, the workflow builds without deploying.
+
 
 ## 🧞 Commands
 
